@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>あみだくじ</title>
+  <style>
+    body{
+      font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+      margin:0; display:flex; min-height:100vh; justify-content:center; align-items:center;
+      background:#fafafa;
+    }
+    .wrap{
+      width:min(92vw, 420px);
+      padding:16px 14px 20px;
+      background:white; border-radius:16px;
+      box-shadow: 0 10px 25px rgba(0,0,0,.08);
+    }
+    h1{ font-size:18px; margin: 0 0 10px; }
+    .controls{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+    select, button, input{
+      font-size:14px; padding:10px 12px; border-radius:12px; border:1px solid #ddd; background:#fff;
+    }
+    button{ border:none; background:#111; color:#fff; cursor:pointer; }
+    button.secondary{ background:#eee; color:#111; border:1px solid #ddd; }
+    button:disabled{ opacity:.5; cursor:not-allowed; }
+    .note{ font-size:12px; color:#666; margin: 6px 0 12px; }
+    canvas{
+      width:100%; height:auto; display:block; border-radius:14px;
+      background: linear-gradient(#fff, #fff) padding-box,
+                  linear-gradient(135deg, #eaeaea, #f5f5f5) border-box;
+      border:1px solid transparent;
+    }
+    .result{
+      margin-top:12px; padding:12px; border-radius:12px; background:#f6f6f6;
+      font-size:14px; line-height:1.65;
+    }
+    .result b{ font-size:18px; }
+    .small{ font-size:12px; color:#666; margin-top:6px; }
+    .detail{ margin-top:8px; white-space:pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🎯 あみだくじ</h1>
+
+    <div class="controls">
+      <label>選ぶ：
+        <select id="pick"></select>
+      </label>
+      <button id="startBtn">スタート</button>
+      <button class="secondary" id="regenBtn">作り直す</button>
+    </div>
+
+    <div class="controls">
+      <label>結果（カンマ区切り）：
+        <input id="labels" style="flex:1; min-width: 180px;" value="大吉,中吉,小吉,末吉,凶" />
+      </label>
+    </div>
+
+    <div class="note">※横棒は毎回ランダム。スタートを押すと線を辿って結果＋詳細が出るよ。</div>
+
+    <canvas id="cv" width="400" height="560"></canvas>
+
+    <div class="result" id="result">
+      結果：まだ引いてない
+      <div class="small">「作り直す」で配置が変わる</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const cv = document.getElementById("cv");
+  const ctx = cv.getContext("2d");
+
+  const pickSel = document.getElementById("pick");
+  const startBtn = document.getElementById("startBtn");
+  const regenBtn = document.getElementById("regenBtn");
+  const labelsInput = document.getElementById("labels");
+  const resultBox = document.getElementById("result");
+
+  // ✅ 結果ごとの詳細（あなたの文章に差し替え済み）
+  const DETAILS = {
+    "大吉": "✅ 全体運：めっちゃいい。\n・足腰が復活してもう1本生えてくる。\n・菅田将暉の顔が腕から生えてきて、好き好き言ってくれる。\n\n💡一言：菅田将暉な一年",
+    "中吉": "✅ 全体運：まあまあいいんじゃない\n・カマキリが求愛してくる。\n・あなたはカマキリの魅力に気づく。\n\n💡一言：いい一年になるでしょう。",
+    "小吉": "✅ 全体運：うーん、普通。\n・道に10円玉が落ちてるという幸運があるでしょう。\n・100円玉をなくしてしまうという不幸があるかもしれない。\n\n💡一言：普通。",
+    "末吉": "✅ 全体運：微妙。\n・菅田将暉とエリマキトカゲを足して菅田将暉を抜いた感じの男といい感じになる。\n・足と腰がいつのまにか逆になってるという不幸があるかも。\n\n💡一言：あなたに幸あれ。",
+    "凶":   "✅ 全体運：やばい。\n・地球が滅びる\n・地球最後の日に吐息厨のうざい男に絡まれる。\n\n💡一言：ドンマイ。"
+  };
+
+  const N = 5;         // 縦線本数（A〜E）
+  const rows = 12;     // 横棒段数
+  const marginTop = 70;
+  const marginBottom = 90;
+  const left = 40;
+  const right = cv.width - 40;
+  const top = marginTop;
+  const bottom = cv.height - marginBottom;
+
+  let bars = [];
+  let anim = null;
+
+  const colX = (i) => left + (right-left) * (i/(N-1));
+  const rowY = (r) => top + (bottom-top) * (r/(rows-1));
+
+  const letters = ["A","B","C","D","E","F","G","H"];
+
+  function fillPick(){
+    pickSel.innerHTML = "";
+    for(let i=0;i<N;i++){
+      const opt = document.createElement("option");
+      opt.value = i;
+      opt.textContent = letters[i] ?? `#${i+1}`;
+      pickSel.appendChild(opt);
+    }
+  }
+
+  function parseLabels(){
+    const raw = labelsInput.value.trim();
+    let arr = raw ? raw.split(",").map(s=>s.trim()).filter(Boolean) : [];
+    if(arr.length < N){ while(arr.length < N) arr.push(`結果${arr.length+1}`); }
+    return arr.slice(0, N);
+  }
+
+  function randInt(a,b){ return Math.floor(Math.random()*(b-a+1))+a; }
+
+  // 横棒生成（同段で隣接重複しないようにする）
+  function generateBars(){
+    bars = [];
+    for(let r=0;r<rows;r++){
+      const count = randInt(1, Math.max(1, Math.floor((N-1)/1.4)));
+      const used = new Set();
+      for(let k=0;k<count;k++){
+        let i, tries=0;
+        while(true){
+          i = randInt(0, N-2);
+          if(!used.has(i) && !used.has(i-1) && !used.has(i+1)){
+            used.add(i);
+            bars.push({row:r, i});
+            break;
+          }
+          if(++tries>30) break;
+        }
+      }
+    }
+    bars.sort((a,b)=> a.row===b.row ? a.i-b.i : a.row-b.row);
+  }
+
+  function drawBase(labels){
+    ctx.clearRect(0,0,cv.width,cv.height);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0,0,cv.width,cv.height);
+
+    ctx.font = "bold 18px system-ui";
+    ctx.fillStyle = "#111";
+    ctx.textAlign = "center";
+    ctx.fillText("上から選んでスタート", cv.width/2, 32);
+
+    ctx.font = "bold 16px system-ui";
+    for(let i=0;i<N;i++){
+      ctx.fillStyle = "#111";
+      ctx.fillText(letters[i] ?? `#${i+1}`, colX(i), 58);
+    }
+
+    ctx.strokeStyle = "#111";
+    ctx.lineWidth = 3;
+    for(let i=0;i<N;i++){
+      ctx.beginPath();
+      ctx.moveTo(colX(i), top);
+      ctx.lineTo(colX(i), bottom);
+      ctx.stroke();
+    }
+
+    ctx.lineWidth = 3;
+    for(const b of bars){
+      const y = rowY(b.row);
+      const x1 = colX(b.i);
+      const x2 = colX(b.i+1);
+      ctx.beginPath();
+      ctx.moveTo(x1, y);
+      ctx.lineTo(x2, y);
+      ctx.stroke();
+    }
+
+    ctx.font = "bold 16px system-ui";
+    ctx.fillStyle = "#111";
+    ctx.textAlign = "center";
+    ctx.fillText("↓ 結果", cv.width/2, bottom + 34);
+
+    ctx.font = "16px system-ui";
+    for(let i=0;i<N;i++){
+      ctx.fillStyle = "#111";
+      ctx.fillText(labels[i], colX(i), bottom + 62);
+    }
+  }
+
+  // あみだルールで経路計算
+  function computePath(startCol){
+    let col = startCol;
+    const points = [{x: colX(col), y: top}];
+
+    for(let r=0;r<rows;r++){
+      const y = rowY(r);
+      for(const b of bars){
+        if(b.row !== r) continue;
+        if(b.i === col){
+          points.push({x: colX(col), y});
+          points.push({x: colX(col+1), y});
+          col = col + 1;
+        } else if(b.i === col - 1){
+          points.push({x: colX(col), y});
+          points.push({x: colX(col-1), y});
+          col = col - 1;
+        }
+      }
+      points.push({x: colX(col), y});
+    }
+
+    points.push({x: colX(col), y: bottom});
+    return {endCol: col, points};
+  }
+
+  function drawPath(points, t){
+    let segs = [];
+    let total = 0;
+    for(let i=0;i<points.length-1;i++){
+      const a = points[i], b = points[i+1];
+      const len = Math.hypot(b.x-a.x, b.y-a.y);
+      segs.push({a,b,len});
+      total += len;
+    }
+    let target = total * t;
+
+    ctx.strokeStyle = "#ff3b30";
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+
+    ctx.beginPath();
+    let started = false;
+
+    for(const s of segs){
+      if(target <= 0) break;
+      const use = Math.min(target, s.len);
+      const ratio = s.len === 0 ? 1 : use / s.len;
+
+      const x = s.a.x + (s.b.x - s.a.x) * ratio;
+      const y = s.a.y + (s.b.y - s.a.y) * ratio;
+
+      if(!started){
+        ctx.moveTo(s.a.x, s.a.y);
+        started = true;
+      }
+      ctx.lineTo(x, y);
+      target -= use;
+    }
+    ctx.stroke();
+  }
+
+  function setResult(label){
+    const detail = DETAILS[label] ?? "（この結果の詳細がまだ書かれてないよ）";
+    resultBox.innerHTML =
+      `結果：<b>${escapeHtml(label)}</b>` +
+      `<div class="detail">${escapeHtml(detail)}</div>` +
+      `<div class="small">「作り直す」で配置が変わる</div>`;
+  }
+
+  function escapeHtml(s){
+    return String(s)
+      .replaceAll("&","&amp;")
+      .replaceAll("<","&lt;")
+      .replaceAll(">","&gt;");
+  }
+
+  function stopAnim(){
+    if(anim){
+      cancelAnimationFrame(anim.raf);
+      anim = null;
+    }
+  }
+
+  function start(){
+    stopAnim();
+    const labels = parseLabels();
+    const startCol = Number(pickSel.value);
+    const {endCol, points} = computePath(startCol);
+
+    const finalLabel = labels[endCol];
+    setResult(finalLabel);
+
+    const t0 = performance.now();
+    const duration = 900;
+    startBtn.disabled = true;
+    regenBtn.disabled = true;
+
+    const loop = (now) => {
+      const p = Math.min(1, (now - t0) / duration);
+      drawBase(labels);
+      drawPath(points, p);
+      if(p < 1){
+        anim = {raf: requestAnimationFrame(loop)};
+      } else {
+        startBtn.disabled = false;
+        regenBtn.disabled = false;
+        anim = null;
+      }
+    };
+    requestAnimationFrame(loop);
+  }
+
+  function regen(){
+    stopAnim();
+    generateBars();
+    drawBase(parseLabels());
+    resultBox.innerHTML = `結果：まだ引いてない<div class="small">「作り直す」で配置が変わる</div>`;
+  }
+
+  labelsInput.addEventListener("change", () => drawBase(parseLabels()));
+  startBtn.addEventListener("click", start);
+  regenBtn.addEventListener("click", regen);
+
+  fillPick();
+  generateBars();
+  drawBase(parseLabels());
+})();
+</script>
+</body>
+</html>
